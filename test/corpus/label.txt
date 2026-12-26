@@ -196,3 +196,21 @@ LABEL k=foo"bar"
       key: (unquoted_string)
       value: (unquoted_string)
       value: (double_quoted_string))))
+
+==================
+Unfinished pair does not take the next line
+==================
+
+LABEL version
+RUN x
+CMD x
+
+---
+
+(source_file
+  (ERROR
+    (unquoted_string))
+  (run_instruction
+    (shell_command))
+  (cmd_instruction
+    (shell_command)))

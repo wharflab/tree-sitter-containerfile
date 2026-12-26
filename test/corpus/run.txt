@@ -269,3 +269,255 @@ RUN --mount=type=cache,target=/root/${DIR}/cache go build
       value: (mount_param_param)
       value: (mount_param_param))
     (shell_command)))
+
+==================
+Lines that start with a bracket
+==================
+
+RUN set -e; \
+	[ -z "$x" ]; \
+	[Net.Security]::Tls12; \
+	awk 'system("[ -e /lib/" $1 " ]") == 0 { next }'
+RUN [ -u /bin/su ] && \
+	echo ok
+CMD x
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command
+      (line_continuation)
+      (line_continuation)
+      (line_continuation)))
+  (run_instruction
+    (shell_command
+      (line_continuation)))
+  (cmd_instruction
+    (shell_command)))
+
+==================
+Comments and blank lines in a command
+==================
+
+RUN echo "a \
+
+	# don't
+	b" # text \
+	# comment
+
+	c
+CMD x
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command
+      (line_continuation)
+      (comment)
+      (line_continuation)
+      (comment)))
+  (cmd_instruction
+    (shell_command)))
+
+==================
+Angle brackets that are not heredocs
+==================
+
+RUN echo $((1<<3)) "<<EOF" '
+CMD cat <<<foo <<EOF
+RUN x
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command))
+  (cmd_instruction
+    (shell_command
+      (heredoc_marker)))
+  (run_instruction
+    (shell_command)))
+
+==================
+Array with an error on its second line
+==================
+
+CMD ["a", \
+  "b" c]
+CMD ["a \
+  b"]
+CMD ["a", \
+  "b"]
+
+---
+
+(source_file
+  (cmd_instruction
+    (shell_command
+      (line_continuation)))
+  (cmd_instruction
+    (shell_command
+      (line_continuation)))
+  (cmd_instruction
+    (json_string_array
+      (json_string)
+      (line_continuation)
+      (json_string))))
+
+====================
+Instruction keyword in a quoted continuation
+====================
+
+RUN printf "a \
+FROM alpine"
+RUN echo 'a \
+COPY b c' && \
+    echo d
+CMD x
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command
+      (line_continuation)))
+  (run_instruction
+    (shell_command
+      (line_continuation)
+      (line_continuation)))
+  (cmd_instruction
+    (shell_command)))
+
+====================
+Array with comments and blank lines
+====================
+
+CMD ["echo", \
+    # message
+    "hello"]
+RUN [ \
+
+  # first
+  # second
+
+  "a" \
+  # third
+  , "b"]
+CMD x
+
+---
+
+(source_file
+  (cmd_instruction
+    (json_string_array
+      (json_string)
+      (line_continuation)
+      (comment)
+      (json_string)))
+  (run_instruction
+    (json_string_array
+      (line_continuation)
+      (comment)
+      (comment)
+      (json_string)
+      (line_continuation)
+      (comment)
+      (json_string)))
+  (cmd_instruction
+    (shell_command)))
+
+==================
+Instruction after an unfinished command
+==================
+
+RUN echo \
+
+COPY a b
+RUN echo \
+COPY a b
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command))
+  (line_continuation)
+  (copy_instruction
+    (path)
+    (path))
+  (run_instruction
+    (shell_command))
+  (line_continuation)
+  (copy_instruction
+    (path)
+    (path)))
+
+==================
+Missing line continuations
+==================
+
+RUN
+  set -e; \
+  echo a
+  # comment
+  echo b \
+  && echo c
+&& echo d
+ENV A=1
+    B=2
+RUN x
+  RUN y
+
+  from a
+
+---
+
+(source_file
+  (run_instruction
+    (missing_line_continuation)
+    (shell_command
+      (line_continuation)
+      (missing_line_continuation)
+      (comment)
+      (line_continuation)
+      (missing_line_continuation)))
+  (env_instruction
+    (env_pair
+      (unquoted_string)
+      (unquoted_string))
+    (missing_line_continuation)
+    (env_pair
+      (unquoted_string)
+      (unquoted_string)))
+  (run_instruction
+    (shell_command))
+  (run_instruction
+    (shell_command))
+  (from_instruction
+    (image_spec
+      (image_name))))
+
+==================
+Unfinished instructions keep their error
+==================
+
+COPY --from=a
+COPY b c
+VOLUME
+CO
+CMD x
+
+---
+
+(source_file
+  (ERROR
+    (param))
+  (copy_instruction
+    (path)
+    (path))
+  (ERROR)
+  (ERROR)
+  (cmd_instruction
+    (shell_command)))

@@ -39,6 +39,7 @@ const (
 	NodeLabelPair = "label_pair"
 	NodeLineContinuation = "line_continuation"
 	NodeMaintainerInstruction = "maintainer_instruction"
+	NodeMissingLineContinuation = "missing_line_continuation"
 	NodeMountParam = "mount_param"
 	NodeMountParamParam = "mount_param_param"
 	NodeOnbuildInstruction = "onbuild_instruction"

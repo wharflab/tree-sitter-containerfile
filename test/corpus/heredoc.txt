@@ -470,3 +470,150 @@ EOF
     (heredoc_block
       (heredoc_content)
       (heredoc_end))))
+
+==================
+Unfinished heredocs end before the next instruction
+==================
+
+RUN cat <<EO
+	echo foo
+EOF
+COPY <<EOF <<-EOF2 /dest/
+first
+EOF
+	RUN second
+COPY a b
+RUN <<EOF
+FROM x
+EOF
+RUN <<EOF
+foo
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command
+      (heredoc_marker))
+    (heredoc_block
+      (heredoc_content)))
+  (copy_instruction
+    (path
+      (heredoc_marker))
+    (path
+      (heredoc_marker))
+    (path)
+    (heredoc_block
+      (heredoc_content)
+      (heredoc_end))
+    (heredoc_block
+      (heredoc_content)))
+  (copy_instruction
+    (path)
+    (path))
+  (run_instruction
+    (shell_command
+      (heredoc_marker))
+    (heredoc_block
+      (heredoc_content)
+      (heredoc_end)))
+  (run_instruction
+    (shell_command
+      (heredoc_marker))
+    (heredoc_block
+      (heredoc_content))))
+
+====================
+Heredoc markers without their closing quote
+====================
+
+RUN cat <<"EOF
+yes
+EOF
+RUN cat <<-'EOF > /a
+	yes
+	EOF
+COPY <<"EOF /a
+yes
+EOF
+RUN cat <<"MY EOF" > /a
+yes
+MY EOF
+CMD ["next"]
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command
+      (heredoc_marker))
+    (heredoc_block
+      (heredoc_content)
+      (heredoc_end)))
+  (run_instruction
+    (shell_command
+      (heredoc_marker))
+    (heredoc_block
+      (heredoc_content)
+      (heredoc_end)))
+  (copy_instruction
+    (path
+      (heredoc_marker))
+    (path)
+    (heredoc_block
+      (heredoc_content)
+      (heredoc_end)))
+  (run_instruction
+    (shell_command
+      (heredoc_marker))
+    (heredoc_block
+      (heredoc_content)
+      (heredoc_end)))
+  (cmd_instruction
+    (json_string_array
+      (json_string))))
+
+====================
+Unfinished heredocs before the last line
+====================
+
+RUN <<EOF
+RUN <<EOF
+CMD x
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command
+      (heredoc_marker))
+    (heredoc_block))
+  (run_instruction
+    (shell_command
+      (heredoc_marker))
+    (heredoc_block))
+  (cmd_instruction
+    (shell_command)))
+
+====================
+Quoted heredoc marker without a delimiter
+====================
+
+COPY <<" /a
+yes
+RUN echo ok
+CMD ["next"]
+
+---
+
+(source_file
+  (ERROR)
+  (ERROR
+    (skipped_character)
+    (skipped_character)
+    (skipped_character))
+  (run_instruction
+    (shell_command))
+  (cmd_instruction
+    (json_string_array
+      (json_string))))

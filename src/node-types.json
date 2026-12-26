@@ -273,6 +273,11 @@
     }
   },
   {
+    "type": "expansion_operator",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "expose_instruction",
     "named": true,
     "fields": {},
@@ -292,7 +297,7 @@
     "named": true,
     "fields": {},
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
         {
@@ -361,7 +366,7 @@
     "fields": {},
     "children": {
       "multiple": true,
-      "required": true,
+      "required": false,
       "types": [
         {
           "type": "heredoc_content",
@@ -766,10 +771,6 @@
         {
           "type": "heredoc_marker",
           "named": true
-        },
-        {
-          "type": "line_continuation",
-          "named": true
         }
       ]
     }
@@ -929,6 +930,14 @@
         "required": false,
         "types": [
           {
+            "type": "double_quoted_string",
+            "named": true
+          },
+          {
+            "type": "single_quoted_string",
+            "named": true
+          },
+          {
             "type": "unquoted_string",
             "named": true
           }
@@ -938,6 +947,14 @@
         "multiple": false,
         "required": true,
         "types": [
+          {
+            "type": "double_quoted_string",
+            "named": true
+          },
+          {
+            "type": "single_quoted_string",
+            "named": true
+          },
           {
             "type": "unquoted_string",
             "named": true
@@ -986,10 +1003,6 @@
     }
   },
   {
-    "type": "\n",
-    "named": false
-  },
-  {
     "type": "\"",
     "named": false
   },
@@ -1007,6 +1020,10 @@
   },
   {
     "type": "--",
+    "named": false
+  },
+  {
+    "type": "/",
     "named": false
   },
   {
@@ -1131,10 +1148,6 @@
     "named": true
   },
   {
-    "type": "expansion_operator",
-    "named": true
-  },
-  {
     "type": "heredoc_end",
     "named": true
   },
@@ -1144,6 +1157,11 @@
   },
   {
     "type": "line_continuation",
+    "named": true,
+    "extra": true
+  },
+  {
+    "type": "missing_line_continuation",
     "named": true,
     "extra": true
   },

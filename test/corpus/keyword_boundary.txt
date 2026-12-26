@@ -92,7 +92,8 @@ alpine
 
 (source_file
 	(ERROR
-		(line_continuation)))
+		(line_continuation)
+		(comment)))
 
 ==================
 Continuation after keyword followed by whitespace is valid

@@ -116,12 +116,40 @@ tree-sitter test
 The test suite includes the upstream corpus and integration parsing of the
 real-world Containerfile fixtures in `examples/`.
 
+To see how a change behaves while a file is typed, compare it with a checkout
+of `main`. The benchmark needs the `tree-sitter` Python package:
+
+```sh
+pip install tree-sitter
+python3 test/robustness/simulate_typing.py \
+    --grammar main=../main --grammar change=. test/corpus examples/*
+```
+
+It types each line of the corpus and of the examples again, one character at a
+time, and counts the damaged lines: the other lines whose syntax tree changes
+meanwhile. The higher "states with no damaged line", the better.
+
 ## Migration Notes
 
 Spaced `ENV` values can span line continuations. Consumers that inspect
 `unquoted_string` children should handle `line_continuation` nodes in addition
 to expansion nodes, because the internal `_spaced_env_value` rule aliases those
 values to `unquoted_string`.
+
+## Incomplete Files
+
+Editors parse files that are being typed. The grammar accepts two mistakes
+that Docker rejects, so that they do not turn the rest of an instruction or of
+the file into errors. Consumers that validate files should look for them:
+
+- A `missing_line_continuation` node covers the end of a line that lacks its
+  line continuation, when the next line clearly goes on with the instruction.
+- A `heredoc_block` without `heredoc_end` lacks its delimiter. It ends before
+  the next line that starts with an instruction in upper case.
+
+The grammar also reads an instruction in upper case at the start of a line as a
+new instruction, even after a line continuation, unless a quote is open. Docker
+reads that line as part of the previous instruction.
 
 ## Credits
 

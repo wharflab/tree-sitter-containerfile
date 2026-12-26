@@ -328,3 +328,60 @@ ENV Y=${x:-"blue}"}
           (expansion_modifier
             (expansion_operator)
             (double_quoted_string)))))))
+
+==================
+Pattern operators
+==================
+
+ARG A=${PLATFORM#linux/} B=${PLATFORM##*/}
+ARG A=${FILE%.gz} B=${FILE%%.*}
+ARG A=${VERSION/./-} B=${VERSION//./-}
+
+---
+
+(source_file
+  (arg_instruction
+    (arg_pair
+      (unquoted_string)
+      (unquoted_string
+        (expansion
+          (variable)
+          (expansion_modifier
+            (expansion_operator)))))
+    (arg_pair
+      (unquoted_string)
+      (unquoted_string
+        (expansion
+          (variable)
+          (expansion_modifier
+            (expansion_operator))))))
+  (arg_instruction
+    (arg_pair
+      (unquoted_string)
+      (unquoted_string
+        (expansion
+          (variable)
+          (expansion_modifier
+            (expansion_operator)))))
+    (arg_pair
+      (unquoted_string)
+      (unquoted_string
+        (expansion
+          (variable)
+          (expansion_modifier
+            (expansion_operator))))))
+  (arg_instruction
+    (arg_pair
+      (unquoted_string)
+      (unquoted_string
+        (expansion
+          (variable)
+          (expansion_modifier
+            (expansion_operator)))))
+    (arg_pair
+      (unquoted_string)
+      (unquoted_string
+        (expansion
+          (variable)
+          (expansion_modifier
+            (expansion_operator)))))))
