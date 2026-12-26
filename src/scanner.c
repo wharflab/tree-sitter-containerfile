@@ -8,7 +8,9 @@
 enum {
     MAX_HEREDOCS = 10,
     DEL_SPACE = 512,
-    SERIALIZED_HEADER_SIZE = 6,
+    SERIALIZED_HEADER_SIZE = 9,
+    KEYWORD_CAPACITY = 13,
+    MAX_INDENT = 255,
     DIRECTIVE_KEY_CAPACITY = 16,
     CHECK_DIRECTIVE_LEN = 5,
     ESCAPE_DIRECTIVE_LEN = 6,
@@ -21,7 +23,17 @@ typedef struct {
     bool stripping_heredoc;
     bool directive_allowed;
     bool escape_seen;
-    bool at_line_start;
+    // Whether the last line ended with a line continuation, maybe followed by
+    // comment lines.
+    bool continued;
+    // Whether the last token is a comment that has its own line.
+    bool after_comment;
+    // The number of blanks at the start of the line. It tells whether a
+    // character is the first of its line, even after tokens that the scanner
+    // does not see.
+    unsigned indent;
+    // The quote left open by the shell text of the previous lines, or 0.
+    int32_t quote;
     int32_t escape_char;
     unsigned heredoc_count;
     char *heredocs[MAX_HEREDOCS];
@@ -29,10 +41,14 @@ typedef struct {
 
 enum TokenType {
     COMMENT,
+    COMMENT_NEWLINE,
     LINE_CONTINUATION,
     REQUIRED_LINE_CONTINUATION,
     NEWLINE,
-    INVALID_JSON_ARRAY_SHELL_COMMAND,
+    SHELL_START,
+    RUN_START,
+    HEALTHCHECK_START,
+    SHELL_TEXT,
     HEREDOC_MARKER,
     HEREDOC_LINE,
     HEREDOC_END,
@@ -71,7 +87,6 @@ void *tree_sitter_containerfile_external_scanner_create() {
     }
     memset(state, 0, sizeof(scanner_state));
     state->directive_allowed = true;
-    state->at_line_start = true;
     state->escape_char = '\\';
     return state;
 }
@@ -108,7 +123,10 @@ unsigned tree_sitter_containerfile_external_scanner_serialize(void *payload,
     buffer[pos++] = serialize_bool(state->stripping_heredoc);
     buffer[pos++] = serialize_bool(state->directive_allowed);
     buffer[pos++] = serialize_bool(state->escape_seen);
-    buffer[pos++] = serialize_bool(state->at_line_start);
+    buffer[pos++] = serialize_bool(state->continued);
+    buffer[pos++] = serialize_bool(state->after_comment);
+    buffer[pos++] = serialize_char((int32_t)state->indent);
+    buffer[pos++] = serialize_char(state->quote);
     buffer[pos++] = serialize_char(state->escape_char);
 
     for (unsigned i = 0; i < state->heredoc_count; i++) {
@@ -140,7 +158,10 @@ void tree_sitter_containerfile_external_scanner_deserialize(void *payload,
 
     state->directive_allowed = true;
     state->escape_seen = false;
-    state->at_line_start = true;
+    state->continued = false;
+    state->after_comment = false;
+    state->indent = 0;
+    state->quote = 0;
     state->escape_char = '\\';
 
     if (length < SERIALIZED_HEADER_SIZE) {
@@ -153,7 +174,10 @@ void tree_sitter_containerfile_external_scanner_deserialize(void *payload,
 
     state->directive_allowed = deserialize_bool(buffer[pos++]);
     state->escape_seen = deserialize_bool(buffer[pos++]);
-    state->at_line_start = deserialize_bool(buffer[pos++]);
+    state->continued = deserialize_bool(buffer[pos++]);
+    state->after_comment = deserialize_bool(buffer[pos++]);
+    state->indent = (unsigned)deserialize_char(buffer[pos++]);
+    state->quote = deserialize_char(buffer[pos++]);
     state->escape_char = deserialize_char(buffer[pos++]);
     if (state->escape_char != '\\' && state->escape_char != '`') {
         state->escape_char = '\\';
@@ -264,102 +288,7 @@ static void close_directive_prologue(scanner_state *state) {
     state->directive_allowed = false;
 }
 
-static bool scan_newline(scanner_state *state, TSLexer *lexer, int symbol) {
-    if (lexer->lookahead == '\r') {
-        lexer->advance(lexer, false);
-        if (lexer->lookahead == '\n') {
-            lexer->advance(lexer, false);
-        }
-    } else if (lexer->lookahead == '\n') {
-        lexer->advance(lexer, false);
-    } else {
-        return false;
-    }
-
-    if (state->directive_allowed) {
-        close_directive_prologue(state);
-    }
-
-    state->at_line_start = true;
-    if (symbol == HEREDOC_NL) {
-        state->in_heredoc = true;
-    }
-    lexer->result_symbol = symbol;
-    return true;
-}
-
-static bool scan_line_continuation(scanner_state *state, TSLexer *lexer,
-                                   const bool *valid_symbols) {
-    if (lexer->lookahead != state->escape_char &&
-        !is_inline_space(lexer->lookahead)) {
-        return false;
-    }
-
-    skip_inline_whitespace(lexer);
-
-    if (lexer->lookahead != state->escape_char) {
-        return false;
-    }
-
-    lexer->advance(lexer, false);
-
-    if (valid_symbols[REQUIRED_LINE_CONTINUATION] &&
-        (lexer->lookahead == '\n' || lexer->lookahead == '\r')) {
-        close_directive_prologue(state);
-        state->at_line_start = true;
-        lexer->result_symbol = REQUIRED_LINE_CONTINUATION;
-
-        if (lexer->lookahead == '\r') {
-            lexer->advance(lexer, false);
-            if (lexer->lookahead == '\n') {
-                lexer->advance(lexer, false);
-            }
-        } else {
-            lexer->advance(lexer, false);
-        }
-        return true;
-    }
-
-    if (!valid_symbols[LINE_CONTINUATION]) {
-        return false;
-    }
-
-    while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-        lexer->advance(lexer, false);
-    }
-
-    if (lexer->lookahead != '\n' && lexer->lookahead != '\r') {
-        return false;
-    }
-
-    close_directive_prologue(state);
-    state->at_line_start = true;
-    lexer->result_symbol = LINE_CONTINUATION;
-
-    if (lexer->lookahead == '\r') {
-        lexer->advance(lexer, false);
-        if (lexer->lookahead == '\n') {
-            lexer->advance(lexer, false);
-        }
-    } else {
-        lexer->advance(lexer, false);
-    }
-
-    return true;
-}
-
-static bool consume_json_array_line_continuation(scanner_state *state,
-                                                TSLexer *lexer) {
-    if (lexer->lookahead != state->escape_char) {
-        return false;
-    }
-
-    lexer->advance(lexer, false);
-
-    while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-        lexer->advance(lexer, false);
-    }
-
+static bool consume_line_end(TSLexer *lexer) {
     if (lexer->lookahead == '\r') {
         lexer->advance(lexer, false);
         if (lexer->lookahead == '\n') {
@@ -376,17 +305,27 @@ static bool consume_json_array_line_continuation(scanner_state *state,
     return false;
 }
 
-static void skip_json_array_whitespace(scanner_state *state, TSLexer *lexer) {
-    while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
-        lexer->advance(lexer, false);
-    }
-
-    while (lexer->lookahead == state->escape_char &&
-           consume_json_array_line_continuation(state, lexer)) {
-        while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
+// End the token at the start of a line, and record the indentation of that
+// line. The blank lines that follow a line continuation are part of it.
+static void start_line(scanner_state *state, TSLexer *lexer) {
+    unsigned indent = 0;
+    lexer->mark_end(lexer);
+    for (;;) {
+        indent = 0;
+        while (is_inline_space(lexer->lookahead)) {
             lexer->advance(lexer, false);
+            indent++;
         }
+        if (!state->continued || !consume_line_end(lexer)) {
+            break;
+        }
+        lexer->mark_end(lexer);
     }
+    state->indent = indent < MAX_INDENT ? indent : MAX_INDENT;
+}
+
+static bool is_first_of_line(scanner_state *state, TSLexer *lexer) {
+    return lexer->get_column(lexer) == state->indent;
 }
 
 static void consume_to_line_end(TSLexer *lexer) {
@@ -395,20 +334,36 @@ static void consume_to_line_end(TSLexer *lexer) {
     }
 }
 
-static bool scan_json_escape_sequence(TSLexer *lexer) {
-    switch (lexer->lookahead) {
-    case '"':
-    case '\\':
-    case '/':
-    case 'b':
-    case 'f':
-    case 'n':
-    case 'r':
-    case 't':
-        lexer->advance(lexer, false);
-        return true;
+static bool scan_newline(scanner_state *state, TSLexer *lexer, int symbol) {
+    if (!consume_line_end(lexer)) {
+        return false;
+    }
 
-    case 'u':
+    close_directive_prologue(state);
+    state->continued = false;
+    state->quote = 0;
+    if (symbol == HEREDOC_NL) {
+        state->in_heredoc = true;
+        lexer->mark_end(lexer);
+    } else {
+        start_line(state, lexer);
+        // An instruction that does not accept heredocs ignores their markers.
+        clear_heredocs(state);
+    }
+    lexer->result_symbol = symbol;
+    return true;
+}
+
+// Consume a line continuation after its escape character.
+static bool consume_continuation_end(TSLexer *lexer) {
+    while (lexer->lookahead == ' ' || lexer->lookahead == '\t') {
+        lexer->advance(lexer, false);
+    }
+    return consume_line_end(lexer);
+}
+
+static bool scan_json_escape_sequence(TSLexer *lexer) {
+    if (lexer->lookahead == 'u') {
         lexer->advance(lexer, false);
         for (unsigned i = 0; i < 4; i++) {
             if (!iswxdigit(lexer->lookahead)) {
@@ -417,92 +372,112 @@ static bool scan_json_escape_sequence(TSLexer *lexer) {
             lexer->advance(lexer, false);
         }
         return true;
+    }
 
-    default:
+    if (lexer->lookahead == '\0' || !strchr("\"\\/bfnrt", lexer->lookahead)) {
         return false;
     }
+    lexer->advance(lexer, false);
+    return true;
 }
 
-static bool scan_json_string(TSLexer *lexer) {
+// Scan a string of a JSON array. The next_line argument tells whether the lexer
+// went past the first line of the array.
+static bool scan_json_string(scanner_state *state, TSLexer *lexer,
+                             bool *next_line) {
     if (lexer->lookahead != '"') {
         return false;
     }
-
+    bool first_line = !*next_line;
     lexer->advance(lexer, false);
+    while (!is_line_end(lexer)) {
+        int32_t current = lexer->lookahead;
+        if (current == state->escape_char && first_line) {
+            lexer->mark_end(lexer);
+        }
+        lexer->advance(lexer, false);
+        if (current == '"') {
+            return true;
+        }
+        if (current == state->escape_char &&
+            (is_directive_space(lexer->lookahead) || is_line_end(lexer)) &&
+            consume_continuation_end(lexer)) {
+            *next_line = true;
+            break;
+        }
+        if (current == '\\' && !scan_json_escape_sequence(lexer)) {
+            break;
+        }
+    }
+    if (first_line) {
+        state->quote = '"';
+    }
+    return false;
+}
 
+// Skip the blank lines and the comment lines that follow a line continuation.
+static void skip_ignored_lines(TSLexer *lexer) {
+    do {
+        while (is_directive_space(lexer->lookahead)) {
+            lexer->advance(lexer, false);
+        }
+        if (lexer->lookahead == '#') {
+            consume_to_line_end(lexer);
+        }
+    } while (consume_line_end(lexer));
+}
+
+// Skip the blanks and the line continuations between the tokens of an array,
+// with the blank lines and the comment lines that follow a line continuation.
+// Return whether the lexer is still in the array, rather than in shell text
+// that starts with an escape character. The token of the shell text ends on the
+// first line.
+static bool skip_json_blanks(scanner_state *state, TSLexer *lexer,
+                             bool *next_line) {
+    if (!*next_line) {
+        lexer->mark_end(lexer);
+    }
     for (;;) {
-        if (is_line_end(lexer)) {
+        while (is_directive_space(lexer->lookahead)) {
+            lexer->advance(lexer, false);
+        }
+        if (lexer->lookahead != state->escape_char) {
+            return true;
+        }
+        lexer->advance(lexer, false);
+        if (!consume_continuation_end(lexer)) {
             return false;
         }
-
-        switch (lexer->lookahead) {
-        case '"':
-            lexer->advance(lexer, false);
-            return true;
-
-        case '\\':
-            lexer->advance(lexer, false);
-            if (!scan_json_escape_sequence(lexer)) {
-                return false;
-            }
-            break;
-
-        default:
-            lexer->advance(lexer, false);
-            break;
-        }
+        *next_line = true;
+        skip_ignored_lines(lexer);
     }
 }
 
-static bool scan_invalid_json_array_shell_command(scanner_state *state,
-                                                 TSLexer *lexer) {
-    if (lexer->lookahead != '[') {
-        return false;
-    }
-
+// Tell whether a command that starts with a bracket is a valid JSON array.
+// Docker reads it as shell text when it is not.
+static bool scan_array(scanner_state *state, TSLexer *lexer, bool *next_line) {
     lexer->advance(lexer, false);
-    skip_json_array_whitespace(state, lexer);
-
-    if (lexer->lookahead == ']') {
-        lexer->advance(lexer, false);
-        skip_json_array_whitespace(state, lexer);
-        if (is_line_end(lexer)) {
+    for (bool first = true;; first = false) {
+        if (!skip_json_blanks(state, lexer, next_line)) {
             return false;
         }
-        lexer->result_symbol = INVALID_JSON_ARRAY_SHELL_COMMAND;
-        return true;
-    }
-
-    for (;;) {
-        if (!scan_json_string(lexer)) {
-            consume_to_line_end(lexer);
-            lexer->result_symbol = INVALID_JSON_ARRAY_SHELL_COMMAND;
-            return true;
+        if (first && lexer->lookahead == ']') {
+            break;
         }
-
-        skip_json_array_whitespace(state, lexer);
-
-        if (lexer->lookahead == ',') {
-            lexer->advance(lexer, false);
-            skip_json_array_whitespace(state, lexer);
-            continue;
+        if (!scan_json_string(state, lexer, next_line) ||
+            !skip_json_blanks(state, lexer, next_line)) {
+            return false;
         }
-
         if (lexer->lookahead == ']') {
-            lexer->advance(lexer, false);
-            skip_json_array_whitespace(state, lexer);
-            if (is_line_end(lexer)) {
-                return false;
-            }
-            consume_to_line_end(lexer);
-            lexer->result_symbol = INVALID_JSON_ARRAY_SHELL_COMMAND;
-            return true;
+            break;
         }
-
-        consume_to_line_end(lexer);
-        lexer->result_symbol = INVALID_JSON_ARRAY_SHELL_COMMAND;
-        return true;
+        if (lexer->lookahead != ',') {
+            return false;
+        }
+        lexer->advance(lexer, false);
     }
+    lexer->advance(lexer, false);
+    return skip_json_blanks(state, lexer, next_line) && is_line_end(lexer);
 }
 
 static bool is_parser_directive(scanner_state *state,
@@ -575,32 +550,15 @@ static bool parse_directive_header(TSLexer *lexer, parser_directive *directive,
     return key_len < key_capacity;
 }
 
-static bool consume_line_end(TSLexer *lexer) {
-    if (lexer->lookahead == '\r') {
-        lexer->advance(lexer, false);
-        if (lexer->lookahead == '\n') {
-            lexer->advance(lexer, false);
-        }
-        return true;
-    }
-
-    if (lexer->lookahead == '\n') {
-        lexer->advance(lexer, false);
-        return true;
-    }
-
-    return false;
-}
-
 static bool scan_comment(scanner_state *state, TSLexer *lexer) {
     if (lexer->lookahead != '#') {
         return false;
     }
 
     bool may_be_directive = (state->directive_allowed &&
-                             state->at_line_start &&
                              lexer->get_column(lexer) == 0) != 0;
     bool directive = false;
+    bool whole_line = is_first_of_line(state, lexer);
     char key[DIRECTIVE_KEY_CAPACITY];
 
     lexer->advance(lexer, false);
@@ -620,26 +578,16 @@ static bool scan_comment(scanner_state *state, TSLexer *lexer) {
         close_directive_prologue(state);
     }
 
-    state->at_line_start = consume_line_end(lexer);
+    // The line ending after a comment that has its own line does not end an
+    // instruction that goes on after it.
+    state->after_comment = whole_line;
     lexer->result_symbol = COMMENT;
     return true;
 }
 
-static bool scan_marker(scanner_state *state, TSLexer *lexer) {
-    skip_inline_whitespace(lexer);
-
-    if (lexer->lookahead != '<') {
-        return false;
-    }
-    lexer->advance(lexer, false);
-
-    if (lexer->lookahead != '<') {
-        return false;
-    }
-    lexer->advance(lexer, false);
-
+// Scan the rest of a heredoc marker, after its two angle brackets.
+static bool scan_marker_end(scanner_state *state, TSLexer *lexer) {
     close_directive_prologue(state);
-    state->at_line_start = false;
 
     bool stripping = false;
     if (lexer->lookahead == '-') {
@@ -716,8 +664,184 @@ static bool scan_marker(scanner_state *state, TSLexer *lexer) {
 
     push_heredoc(state, del_copy);
 
+    lexer->mark_end(lexer);
     lexer->result_symbol = HEREDOC_MARKER;
     return true;
+}
+
+static bool scan_marker(scanner_state *state, TSLexer *lexer) {
+    skip_inline_whitespace(lexer);
+
+    for (unsigned i = 0; i < 2; i++) {
+        if (lexer->lookahead != '<') {
+            return false;
+        }
+        lexer->advance(lexer, false);
+    }
+    return lexer->lookahead != '<' && scan_marker_end(state, lexer);
+}
+
+typedef struct {
+    int32_t quote;
+    bool has_text;
+    // A heredoc marker is a word of its own, maybe with digits before it: the
+    // shift of $((1<<3)) and the here-string of <<<foo are not markers.
+    bool marker_allowed;
+    // Whether the end of the token is marked after its last character.
+    bool marked;
+} shell_text;
+
+static void mark_shell_text(TSLexer *lexer, shell_text *text) {
+    if (text->has_text && !text->marked) {
+        lexer->mark_end(lexer);
+        text->marked = true;
+    }
+}
+
+// Scan an escape character of a shell command, and the character it escapes.
+// Return true if it is a line continuation, which ends the text.
+static bool scan_shell_escape(TSLexer *lexer, shell_text *text) {
+    mark_shell_text(lexer, text);
+    text->marker_allowed = false;
+    lexer->advance(lexer, false);
+    if (is_directive_space(lexer->lookahead) || is_line_end(lexer)) {
+        return consume_continuation_end(lexer);
+    }
+    if (text->quote != '\'') {
+        lexer->advance(lexer, false);
+    }
+    return false;
+}
+
+// Scan an angle bracket of a shell command. Return true if it starts a heredoc
+// marker. The lexer is then after its two angle brackets.
+static bool scan_shell_angle(TSLexer *lexer, shell_text *text) {
+    mark_shell_text(lexer, text);
+    text->marker_allowed = false;
+    lexer->advance(lexer, false);
+    if (lexer->lookahead != '<') {
+        return false;
+    }
+    lexer->advance(lexer, false);
+    return lexer->lookahead != '<' && !is_line_end(lexer) &&
+           !is_inline_space(lexer->lookahead);
+}
+
+static void scan_shell_character(TSLexer *lexer, shell_text *text) {
+    int32_t current = lexer->lookahead;
+    if (text->quote) {
+        text->quote = current == text->quote ? 0 : text->quote;
+    } else if (current == '"' || current == '\'') {
+        text->quote = current;
+    }
+    text->marker_allowed =
+        text->marker_allowed && current >= '0' && current <= '9';
+    lexer->advance(lexer, false);
+}
+
+// Scan the text of a shell command, up to the end of the line, a line
+// continuation or a heredoc marker. If there is no text before a heredoc
+// marker, scan the marker. The caller may have scanned the start of the text.
+static bool scan_shell_text(scanner_state *state, TSLexer *lexer, int symbol,
+                            bool has_text) {
+    shell_text text = {.quote = state->quote,
+                       .has_text = has_text,
+                       .marker_allowed = !has_text};
+
+    lexer->result_symbol = symbol;
+    for (;;) {
+        if (is_line_end(lexer)) {
+            text.quote = 0;
+            break;
+        }
+        if (is_inline_space(lexer->lookahead)) {
+            mark_shell_text(lexer, &text);
+            lexer->advance(lexer, !text.has_text);
+            text.marker_allowed = true;
+            continue;
+        }
+        if (lexer->lookahead == state->escape_char) {
+            if (scan_shell_escape(lexer, &text)) {
+                break;
+            }
+        } else if (lexer->lookahead == '<' && text.marker_allowed &&
+                   !text.quote) {
+            if (scan_shell_angle(lexer, &text)) {
+                if (text.has_text) {
+                    break;
+                }
+                return scan_marker_end(state, lexer);
+            }
+        } else {
+            scan_shell_character(lexer, &text);
+        }
+        text.has_text = true;
+        text.marked = false;
+    }
+
+    if (!text.has_text) {
+        return false;
+    }
+    mark_shell_text(lexer, &text);
+    state->quote = text.quote;
+    state->continued = false;
+    return true;
+}
+
+// Read a word, and tell whether the grammar reads it as the start of
+// something else than a shell command: the CMD or NONE of a HEALTHCHECK.
+static bool scan_healthcheck_keyword(TSLexer *lexer) {
+    char word[KEYWORD_CAPACITY];
+    unsigned len = 0;
+    while (is_ascii_alpha(lexer->lookahead) && len < KEYWORD_CAPACITY - 1) {
+        word[len++] = serialize_char(lexer->lookahead);
+        lexer->advance(lexer, false);
+    }
+    word[len] = '\0';
+    if (!is_line_end(lexer) && !is_inline_space(lexer->lookahead)) {
+        return false;
+    }
+    if (strcmp(word, "NONE") == 0) {
+        return true;
+    }
+    return (len == 3 && to_lower_ascii((unsigned char)word[0]) == 'c' &&
+            to_lower_ascii((unsigned char)word[1]) == 'm' &&
+            to_lower_ascii((unsigned char)word[2]) == 'd') != 0;
+}
+
+// Scan the first token of a shell command.
+static bool scan_shell_start(scanner_state *state, TSLexer *lexer,
+                             int symbol) {
+    if (lexer->lookahead == '[') {
+        bool next_line = false;
+        lexer->result_symbol = symbol;
+        if (scan_array(state, lexer, &next_line)) {
+            return false;
+        }
+        if (next_line) {
+            state->continued = false;
+            return true;
+        }
+        return scan_shell_text(state, lexer, symbol, true);
+    }
+
+    if (symbol != SHELL_START && lexer->lookahead == '-') {
+        lexer->advance(lexer, false);
+        if (lexer->lookahead == '-') {
+            lexer->advance(lexer, false);
+            if (lexer->lookahead >= 'a' && lexer->lookahead <= 'z') {
+                return false;
+            }
+        }
+        return scan_shell_text(state, lexer, symbol, true);
+    }
+
+    if (symbol == HEALTHCHECK_START && is_ascii_alpha(lexer->lookahead)) {
+        return !scan_healthcheck_keyword(lexer) &&
+               scan_shell_text(state, lexer, symbol, true);
+    }
+
+    return scan_shell_text(state, lexer, symbol, false);
 }
 
 // Match a `$` that does NOT begin a valid ${...} or $identifier expansion, so
@@ -743,8 +867,8 @@ static bool scan_literal_dollar(TSLexer *lexer) {
     return true;
 }
 
-static bool is_continued_comment_line(scanner_state *state, TSLexer *lexer) {
-    if (!state->at_line_start || lexer->get_column(lexer) != 0) {
+static bool is_continued_comment_line(TSLexer *lexer) {
+    if (lexer->get_column(lexer) != 0) {
         return false;
     }
 
@@ -752,7 +876,7 @@ static bool is_continued_comment_line(scanner_state *state, TSLexer *lexer) {
     return lexer->lookahead == '#';
 }
 
-static bool scan_keyword_terminator(scanner_state *state, TSLexer *lexer,
+static bool scan_keyword_terminator(TSLexer *lexer,
                                     const bool *valid_symbols) {
     if (!valid_symbols[KEYWORD_TERMINATOR] ||
         valid_symbols[ERROR_SENTINEL]) {
@@ -770,7 +894,7 @@ static bool scan_keyword_terminator(scanner_state *state, TSLexer *lexer,
     }
 
     lexer->mark_end(lexer);
-    if (is_continued_comment_line(state, lexer)) {
+    if (is_continued_comment_line(lexer)) {
         return false;
     }
 
@@ -834,47 +958,87 @@ static bool scan_content(scanner_state *state, TSLexer *lexer,
     }
 }
 
-bool tree_sitter_containerfile_external_scanner_scan(void *payload, TSLexer *lexer,
-                                                  const bool *valid_symbols) {
-    scanner_state *state = payload;
-
-    if (valid_symbols[ERROR_SENTINEL] && state->in_heredoc) {
-        return scan_content(state, lexer, valid_symbols);
+static bool scan_comment_newline(scanner_state *state, TSLexer *lexer,
+                                 const bool *valid_symbols) {
+    if (!state->after_comment) {
+        return false;
     }
-
-    if (state->in_heredoc &&
-        (valid_symbols[HEREDOC_LINE] || valid_symbols[HEREDOC_END])) {
-        return scan_content(state, lexer, valid_symbols);
+    state->after_comment = false;
+    if (!valid_symbols[COMMENT_NEWLINE] || !consume_line_end(lexer)) {
+        return false;
     }
+    start_line(state, lexer);
+    lexer->result_symbol = COMMENT_NEWLINE;
+    return true;
+}
 
-    // A zero-width word boundary right after an instruction keyword: only
-    // whitespace, a line end, or EOF may follow, so glued forms (FROMalpine)
-    // fail to parse. Checked before scan_line_continuation, which skips
-    // inline whitespace and would move the lexer off the boundary. When the
-    // lookahead is the escape char, we fall through instead of failing so a
-    // line continuation is consumed as an extra first and the boundary is
-    // re-checked at the start of the continued line; this matches BuildKit's
-    // join-then-tokenize semantics (`FROM\<nl> alpine` is valid, while
-    // `FROM\<nl>alpine` joins to FROMalpine and is not). Suppressed during
-    // error recovery (ERROR_SENTINEL valid): zero-width tokens there can
-    // prevent the parser from making progress.
-    if (scan_keyword_terminator(state, lexer, valid_symbols)) {
-        return true;
-    }
-
-    if (valid_symbols[REQUIRED_LINE_CONTINUATION] ||
-        valid_symbols[LINE_CONTINUATION]) {
-        if (scan_line_continuation(state, lexer, valid_symbols)) {
-            return true;
+// Return the symbol of the shell text that the parser accepts, or 0.
+static int find_shell_symbol(const bool *valid_symbols) {
+    if (!valid_symbols[ERROR_SENTINEL]) {
+        for (int symbol = SHELL_TEXT; symbol >= SHELL_START; symbol--) {
+            if (valid_symbols[symbol]) {
+                return symbol;
+            }
         }
     }
+    return 0;
+}
 
-    if (valid_symbols[LITERAL_DOLLAR] && scan_literal_dollar(lexer)) {
+// Scan a line continuation, or a shell text that starts with an escape
+// character.
+static bool scan_escape(scanner_state *state, TSLexer *lexer, int shell_symbol,
+                        const bool *valid_symbols) {
+    lexer->advance(lexer, false);
+    bool blank = is_directive_space(lexer->lookahead) || is_line_end(lexer);
+    if (blank && consume_continuation_end(lexer)) {
+        close_directive_prologue(state);
+        state->continued = true;
+        start_line(state, lexer);
+        lexer->result_symbol = valid_symbols[REQUIRED_LINE_CONTINUATION]
+                                   ? REQUIRED_LINE_CONTINUATION
+                                   : LINE_CONTINUATION;
+        return true;
+    }
+    if (!shell_symbol) {
+        return false;
+    }
+    if (!blank && state->quote != '\'') {
+        lexer->advance(lexer, false);
+    }
+    return scan_shell_text(state, lexer, shell_symbol, true);
+}
+
+static bool scan_shell(scanner_state *state, TSLexer *lexer, int symbol,
+                       bool blank_before) {
+    if (symbol == SHELL_TEXT) {
+        return scan_shell_text(state, lexer, symbol, false);
+    }
+    // A command that follows a parameter starts after a blank: the comma of
+    // --mount=type=cache,target=/foo belongs to the parameter.
+    return (blank_before || is_first_of_line(state, lexer)) &&
+           scan_shell_start(state, lexer, symbol);
+}
+
+static bool scan_line_ending(scanner_state *state, TSLexer *lexer,
+                             const bool *valid_symbols) {
+    // HEREDOC_NL only matches a linebreak if there are open heredocs. This is
+    // necessary to avoid a conflict in the grammar since a normal line break
+    // could either be the start of a heredoc or the end of an instruction.
+    if (valid_symbols[HEREDOC_NL] && state->heredoc_count > 0) {
+        return scan_newline(state, lexer, HEREDOC_NL);
+    }
+
+    if (valid_symbols[NEWLINE] && scan_newline(state, lexer, NEWLINE)) {
         return true;
     }
 
-    if (valid_symbols[INVALID_JSON_ARRAY_SHELL_COMMAND] &&
-        scan_invalid_json_array_shell_command(state, lexer)) {
+    return valid_symbols[ERROR_SENTINEL] && scan_marker(state, lexer);
+}
+
+// Scan a token outside of the shell commands. The lexer is after the blanks.
+static bool scan_token(scanner_state *state, TSLexer *lexer,
+                       const bool *valid_symbols) {
+    if (valid_symbols[LITERAL_DOLLAR] && scan_literal_dollar(lexer)) {
         return true;
     }
 
@@ -886,22 +1050,56 @@ bool tree_sitter_containerfile_external_scanner_scan(void *payload, TSLexer *lex
         return true;
     }
 
-    // HEREDOC_NL only matches a linebreak if there are open heredocs. This is
-    // necessary to avoid a conflict in the grammar since a normal line break
-    // could either be the start of a heredoc or the end of an instruction.
-    if (valid_symbols[HEREDOC_NL]) {
-        if (state->heredoc_count > 0) {
-            return scan_newline(state, lexer, HEREDOC_NL);
-        }
+    return scan_line_ending(state, lexer, valid_symbols);
+}
+
+bool tree_sitter_containerfile_external_scanner_scan(void *payload, TSLexer *lexer,
+                                                  const bool *valid_symbols) {
+    scanner_state *state = payload;
+
+    if (state->in_heredoc &&
+        (valid_symbols[HEREDOC_LINE] || valid_symbols[HEREDOC_END])) {
+        return scan_content(state, lexer, valid_symbols);
     }
 
-    if (valid_symbols[NEWLINE] && scan_newline(state, lexer, NEWLINE)) {
+    if (scan_comment_newline(state, lexer, valid_symbols)) {
         return true;
     }
 
-    if (valid_symbols[ERROR_SENTINEL]) {
-        return scan_marker(state, lexer);
+    // A zero-width word boundary right after an instruction keyword: only
+    // whitespace, a line end, or EOF may follow, so glued forms (FROMalpine)
+    // fail to parse. Checked before scan_escape, since skipping the inline
+    // whitespace would move the lexer off the boundary. When the
+    // lookahead is the escape char, we fall through instead of failing so a
+    // line continuation is consumed as an extra first and the boundary is
+    // re-checked at the start of the continued line; this matches BuildKit's
+    // join-then-tokenize semantics (`FROM\<nl> alpine` is valid, while
+    // `FROM\<nl>alpine` joins to FROMalpine and is not). Suppressed during
+    // error recovery (ERROR_SENTINEL valid): zero-width tokens there can
+    // prevent the parser from making progress.
+    if (scan_keyword_terminator(lexer, valid_symbols)) {
+        return true;
     }
 
-    return false;
+    int shell_symbol = find_shell_symbol(valid_symbols);
+    if (shell_symbol && shell_symbol != SHELL_TEXT) {
+        state->quote = 0;
+    }
+
+    bool blank_before = is_inline_space(lexer->lookahead);
+    skip_inline_whitespace(lexer);
+
+    if (lexer->lookahead == state->escape_char &&
+        (valid_symbols[LINE_CONTINUATION] ||
+         valid_symbols[REQUIRED_LINE_CONTINUATION] || shell_symbol)) {
+        return scan_escape(state, lexer, shell_symbol, valid_symbols);
+    }
+
+    // Docker only reads a # as a comment at the start of a line.
+    if (shell_symbol && !is_line_end(lexer) &&
+        !(lexer->lookahead == '#' && is_first_of_line(state, lexer))) {
+        return scan_shell(state, lexer, shell_symbol, blank_before);
+    }
+
+    return scan_token(state, lexer, valid_symbols);
 }

@@ -44,6 +44,17 @@ const spacedValueContinuation = ($, atom) =>
   );
 
 /**
+ * @param {GrammarSymbols<string>} $
+ * @param {RuleOrLiteral} start
+ * @returns {RuleOrLiteral}
+ */
+const shellCommand = ($, start) =>
+  seq(
+    choice(start, $.heredoc_marker),
+    repeat(choice($._shell_text, $.heredoc_marker)),
+  );
+
+/**
  * The inner content of a double-quoted string, shared by the standalone rule
  * and the immediate variant used for adjacent-segment concatenation.
  *
@@ -109,13 +120,17 @@ const adjacentValue = ($, leadingQuoted) =>
 export default grammar({
   name: 'containerfile',
 
-  extras: ($) => [/[ \t\r\f]+/, $.line_continuation, $.comment],
+  extras: ($) => [/[ \t\r\f]+/, $.line_continuation, $.comment, $._comment_newline],
   externals: ($) => [
     $.comment,
+    $._comment_newline,
     $.line_continuation,
     $.required_line_continuation,
     $._newline,
-    $._invalid_json_array_shell_command,
+    $._shell_start,
+    $._run_start,
+    $._healthcheck_start,
+    $._shell_text,
     $.heredoc_marker,
     $._heredoc_line,
     $.heredoc_end,
@@ -178,14 +193,14 @@ export default grammar({
             $.mount_param,
           ),
         ),
-        $._json_or_shell_command,
+        choice($.json_string_array, alias($._run_command, $.shell_command)),
         repeat($.heredoc_block),
       ),
 
     cmd_instruction: ($) =>
       seq(
         keyword($, /[cC][mM][dD]/, 'CMD'),
-        $._json_or_shell_command,
+        choice($.json_string_array, $.shell_command),
       ),
 
     label_instruction: ($) =>
@@ -259,7 +274,7 @@ export default grammar({
     entrypoint_instruction: ($) =>
       seq(
         keyword($, /[eE][nN][tT][rR][yY][pP][oO][iI][nN][tT]/, 'ENTRYPOINT'),
-        $._json_or_shell_command,
+        choice($.json_string_array, $.shell_command),
       ),
 
     volume_instruction: ($) =>
@@ -363,7 +378,7 @@ export default grammar({
               repeat($.param),
               choice(
                 alias($._healthcheck_cmd_instruction, $.cmd_instruction),
-                alias($._healthcheck_raw_command, $.shell_command),
+                alias($._healthcheck_command, $.shell_command),
               ),
             ),
           ),
@@ -374,42 +389,6 @@ export default grammar({
       seq(
         keyword($, /[cC][mM][dD]/, 'CMD'),
         optional(choice($.json_string_array, $.shell_command)),
-      ),
-
-    _healthcheck_raw_command: ($) =>
-      seq(
-        $._healthcheck_raw_fragment,
-        repeat(
-          seq(
-            alias($.required_line_continuation, $.line_continuation),
-            repeat($._newline),
-            $._shell_fragment,
-          ),
-        ),
-      ),
-
-    _healthcheck_raw_fragment: ($) =>
-      seq(
-        $._healthcheck_raw_fragment_atom,
-        repeat($._shell_fragment_atom),
-      ),
-
-    _healthcheck_raw_fragment_atom: ($) =>
-      choice(
-        seq($.heredoc_marker, /[ \t]*/),
-        /"([^"\\`\n]|[\\`].)*"/,
-        /'([^'\\`\n]|[\\`].)*'/,
-        $._shell_double_quoted_fragment,
-        $._shell_single_quoted_fragment,
-        /[,=-]/,
-        /[^cC\\`\[\n#\s,=\-"']([^\\`\n<"']|[\\`][^ \t\n\r])*/,
-        /[cC]([^mM\\`\n<"']|[\\`][^ \t\n\r])([^\\`\n<"']|[\\`][^ \t\n\r])*/,
-        /[cC][mM]([^dD\\`\n<"']|[\\`][^ \t\n\r])([^\\`\n<"']|[\\`][^ \t\n\r])*/,
-        /[cC][mM][dD][^\s\\`\n<"']([^\\`\n<"']|[\\`][^ \t\n\r])*/,
-        /[cC][mM]?/,
-        /[\\`][^\r\n,=-]/,
-        /[\\`]/,
-        /<[^<]/,
       ),
 
     shell_instruction: ($) =>
@@ -734,81 +713,13 @@ export default grammar({
       repeat(choice(token.immediate(/[-a-zA-Z0-9_.]+/), $._immediate_expansion)),
     ),
 
-    _json_or_shell_command: ($) =>
-      choice(
-        alias($._invalid_json_array_shell_command, $.shell_command),
-        prec(1, $.json_string_array),
-        $.shell_command,
-      ),
-
-    shell_command: ($) =>
-      seq(
-        $._shell_fragment,
-        repeat(
-          seq(
-            alias($.required_line_continuation, $.line_continuation),
-            repeat($._newline),
-            $._shell_fragment,
-          ),
-        ),
-      ),
-
-    _shell_fragment: ($) => repeat1(
-      $._shell_fragment_atom,
-    ),
-
-    _shell_fragment_atom: ($) =>
-      choice(
-        // A shell fragment is broken into the same tokens as other
-        // constructs because the lexer prefers the longer tokens
-        // when it has a choice. The example below shows the tokenization
-        // of the --mount parameter.
-        //
-        //   RUN --mount=foo=bar,baz=42 ls --all
-        //       ^^     ^   ^   ^   ^
-        //         ^^^^^ ^^^ ^^^ ^^^ ^^
-        //       |--------param-------|
-        //                              |--shell_command--|
-        //
-        seq($.heredoc_marker, /[ \t]*/),
-        /"([^"\\`\n]|[\\`].)*"/,
-        /'([^'\\`\n]|[\\`].)*'/,
-        $._shell_double_quoted_fragment,
-        $._shell_single_quoted_fragment,
-        /[,=-]/,
-        /[^\\`\[\n#\s,=\-"']([^\\`\n<"']|[\\`][^ \t\n\r])*/,
-        /[\\`][^\r\n,=-]/,
-        /[\\`]/,
-        /<[^<]/,
-      ),
-
-    _shell_double_quoted_fragment: ($) =>
-      seq(
-        '"',
-        repeat(
-          choice(
-            token.immediate(prec(1, /[^"\\`\n]+/)),
-            token.immediate(/[\\`][^\r\n]/),
-            alias($.required_line_continuation, $.line_continuation),
-            $.line_continuation,
-          ),
-        ),
-        token.immediate('"'),
-      ),
-
-    _shell_single_quoted_fragment: ($) =>
-      seq(
-        '\'',
-        repeat(
-          choice(
-            token.immediate(prec(1, /[^'\\`\n]+/)),
-            token.immediate(/[\\`][^\r\n]/),
-            alias($.required_line_continuation, $.line_continuation),
-            $.line_continuation,
-          ),
-        ),
-        token.immediate('\''),
-      ),
+    // The external scanner reads the shell text, up to the end of the line, a
+    // line continuation or a heredoc marker. The first token of a command
+    // depends on the instruction: RUN and HEALTHCHECK can start with
+    // parameters, and HEALTHCHECK with CMD or NONE.
+    shell_command: ($) => shellCommand($, $._shell_start),
+    _run_command: ($) => shellCommand($, $._run_start),
+    _healthcheck_command: ($) => shellCommand($, $._healthcheck_start),
 
     json_string_array: ($) =>
       seq(

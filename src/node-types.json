@@ -766,10 +766,6 @@
         {
           "type": "heredoc_marker",
           "named": true
-        },
-        {
-          "type": "line_continuation",
-          "named": true
         }
       ]
     }

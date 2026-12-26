@@ -8,3 +8,21 @@ Full line comment
 
 (source_file
 	(comment))
+
+==================
+Comment at the end of an instruction
+==================
+
+ARG OS=linux # linux, windows
+RUN x
+
+---
+
+(source_file
+  (arg_instruction
+    (arg_pair
+      (unquoted_string)
+      (unquoted_string)))
+  (comment)
+  (run_instruction
+    (shell_command)))
