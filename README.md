@@ -116,6 +116,19 @@ tree-sitter test
 The test suite includes the upstream corpus and integration parsing of the
 real-world Containerfile fixtures in `examples/`.
 
+To see how a change behaves while a file is typed, compare it with a checkout
+of `main`. The benchmark needs the `tree-sitter` Python package:
+
+```sh
+pip install tree-sitter
+python3 test/robustness/simulate_typing.py \
+    --grammar main=../main --grammar change=. test/corpus examples/*
+```
+
+It types each line of the corpus and of the examples again, one character at a
+time, and counts the damaged lines: the other lines whose syntax tree changes
+meanwhile. The higher "states with no damaged line", the better.
+
 ## Migration Notes
 
 Spaced `ENV` values can span line continuations. Consumers that inspect
