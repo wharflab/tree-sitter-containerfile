@@ -148,6 +148,7 @@ export default grammar({
     $._heredoc_missing_end,
     $._heredoc_nl,
     $._literal_dollar,
+    $._hash_operator,
     $._keyword_terminator,
     // These two are never valid. The scanner uses them during error recovery.
     $.skipped_character,
@@ -303,12 +304,19 @@ export default grammar({
     user_instruction: ($) =>
       seq(
         keyword($, /[uU][sS][eE][rR]/, 'USER'),
-        field('user', alias($._user_name_or_group, $.unquoted_string)),
+        field('user', choice(
+          alias($._user_name_or_group, $.unquoted_string),
+          $.double_quoted_string,
+          $.single_quoted_string,
+        )),
         optional(
           seq(
             token.immediate(':'),
-            field('group',
-              alias($._immediate_user_name_or_group, $.unquoted_string)),
+            field('group', choice(
+              alias($._immediate_user_name_or_group, $.unquoted_string),
+              alias($._immediate_double_quoted_string, $.double_quoted_string),
+              alias($._immediate_single_quoted_string, $.single_quoted_string),
+            )),
           ),
         ),
       ),
@@ -502,10 +510,9 @@ export default grammar({
       ),
 
     // Shell-style parameter expansion modifier inside ${...}: a default/
-    // alternate/error operator (:- - :+ + :? ?) followed by a word that may
-    // itself contain nested expansions. The word runs to the matching brace.
-    // The pattern-manipulation operators (# ## % %% / //) are omitted: they
-    // are pre-release in BuildKit and `#` collides with comment lexing.
+    // alternate/error operator (:- - :+ + :? ?) or a pattern operator
+    // (# ## % %% / //), followed by a word that may itself contain nested
+    // expansions. The word runs to the matching brace.
     expansion_modifier: $ =>
       seq(
         $.expansion_operator,
@@ -528,7 +535,8 @@ export default grammar({
     // A real (non-alias) rule so the node is a public `sym_` symbol that older
     // tree-sitter query compilers (e.g. go-tree-sitter) accept in queries; an
     // alias of an inline token compiles to an unqueryable `aux_sym`.
-    expansion_operator: () => token.immediate(/:?[-+?]/),
+    expansion_operator: ($) =>
+      choice(token.immediate(/:?[-+?]|%%?|\/\/?/), $._hash_operator),
 
     variable: () => token.immediate(/[a-zA-Z_][a-zA-Z0-9_]*/),
 
@@ -585,7 +593,11 @@ export default grammar({
         choice(/\d+(-\d+)?/, $.expansion),
         // Protocol is optional and case-insensitive; Docker accepts only tcp,
         // udp, and sctp (and rejects anything else). It must abut the port.
-        optional(token.immediate(/\/([tT][cC][pP]|[uU][dD][pP]|[sS][cC][tT][pP])/)),
+        optional(choice(
+          token.immediate(/\/([tT][cC][pP]|[uU][dD][pP]|[sS][cC][tT][pP])/),
+          // The low precedence keeps this token out of the error recovery.
+          seq(token.immediate(prec(-1, '/')), $._immediate_expansion),
+        )),
       ),
 
     label_pair: ($) =>

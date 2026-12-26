@@ -89,3 +89,17 @@ EXPOSE 80/http
   (expose_instruction
     (expose_port))
   (ERROR))
+
+==================
+Variable protocol
+==================
+
+EXPOSE 80/$PROTOCOL
+
+---
+
+(source_file
+  (expose_instruction
+    (expose_port
+      (expansion
+        (variable)))))

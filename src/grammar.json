@@ -806,13 +806,26 @@
           "type": "FIELD",
           "name": "user",
           "content": {
-            "type": "ALIAS",
-            "content": {
-              "type": "SYMBOL",
-              "name": "_user_name_or_group"
-            },
-            "named": true,
-            "value": "unquoted_string"
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "ALIAS",
+                "content": {
+                  "type": "SYMBOL",
+                  "name": "_user_name_or_group"
+                },
+                "named": true,
+                "value": "unquoted_string"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "double_quoted_string"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "single_quoted_string"
+              }
+            ]
           }
         },
         {
@@ -832,13 +845,36 @@
                   "type": "FIELD",
                   "name": "group",
                   "content": {
-                    "type": "ALIAS",
-                    "content": {
-                      "type": "SYMBOL",
-                      "name": "_immediate_user_name_or_group"
-                    },
-                    "named": true,
-                    "value": "unquoted_string"
+                    "type": "CHOICE",
+                    "members": [
+                      {
+                        "type": "ALIAS",
+                        "content": {
+                          "type": "SYMBOL",
+                          "name": "_immediate_user_name_or_group"
+                        },
+                        "named": true,
+                        "value": "unquoted_string"
+                      },
+                      {
+                        "type": "ALIAS",
+                        "content": {
+                          "type": "SYMBOL",
+                          "name": "_immediate_double_quoted_string"
+                        },
+                        "named": true,
+                        "value": "double_quoted_string"
+                      },
+                      {
+                        "type": "ALIAS",
+                        "content": {
+                          "type": "SYMBOL",
+                          "name": "_immediate_single_quoted_string"
+                        },
+                        "named": true,
+                        "value": "single_quoted_string"
+                      }
+                    ]
                   }
                 }
               ]
@@ -1721,11 +1757,20 @@
       ]
     },
     "expansion_operator": {
-      "type": "IMMEDIATE_TOKEN",
-      "content": {
-        "type": "PATTERN",
-        "value": ":?[-+?]"
-      }
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "IMMEDIATE_TOKEN",
+          "content": {
+            "type": "PATTERN",
+            "value": ":?[-+?]|%%?|\\/\\/?"
+          }
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_hash_operator"
+        }
+      ]
     },
     "variable": {
       "type": "IMMEDIATE_TOKEN",
@@ -1983,11 +2028,36 @@
           "type": "CHOICE",
           "members": [
             {
-              "type": "IMMEDIATE_TOKEN",
-              "content": {
-                "type": "PATTERN",
-                "value": "\\/([tT][cC][pP]|[uU][dD][pP]|[sS][cC][tT][pP])"
-              }
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "IMMEDIATE_TOKEN",
+                  "content": {
+                    "type": "PATTERN",
+                    "value": "\\/([tT][cC][pP]|[uU][dD][pP]|[sS][cC][tT][pP])"
+                  }
+                },
+                {
+                  "type": "SEQ",
+                  "members": [
+                    {
+                      "type": "IMMEDIATE_TOKEN",
+                      "content": {
+                        "type": "PREC",
+                        "value": -1,
+                        "content": {
+                          "type": "STRING",
+                          "value": "/"
+                        }
+                      }
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "_immediate_expansion"
+                    }
+                  ]
+                }
+              ]
             },
             {
               "type": "BLANK"
@@ -3313,6 +3383,10 @@
     {
       "type": "SYMBOL",
       "name": "_literal_dollar"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_hash_operator"
     },
     {
       "type": "SYMBOL",

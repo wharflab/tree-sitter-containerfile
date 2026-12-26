@@ -94,3 +94,23 @@ USER app:my.group
   (user_instruction
     user: (unquoted_string)
     group: (unquoted_string)))
+
+==================
+Quoted user and group
+==================
+
+USER "$UID"
+USER 'a':"$GID"
+
+---
+
+(source_file
+  (user_instruction
+    (double_quoted_string
+      (expansion
+        (variable))))
+  (user_instruction
+    (single_quoted_string)
+    (double_quoted_string
+      (expansion
+        (variable)))))

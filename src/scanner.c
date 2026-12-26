@@ -64,6 +64,7 @@ enum TokenType {
     HEREDOC_MISSING_END,
     HEREDOC_NL,
     LITERAL_DOLLAR,
+    HASH_OPERATOR,
     KEYWORD_TERMINATOR,
     SKIPPED_CHARACTER,
     ERROR_SENTINEL,
@@ -1007,6 +1008,22 @@ static bool scan_literal_dollar(TSLexer *lexer) {
     return true;
 }
 
+// Scan the # or ## of an expansion. It sticks to the name of the variable, so
+// it can't start a comment.
+static bool scan_hash_operator(TSLexer *lexer, const bool *valid_symbols) {
+    if (!valid_symbols[HASH_OPERATOR] || valid_symbols[ERROR_SENTINEL] ||
+        lexer->lookahead != '#') {
+        return false;
+    }
+    lexer->advance(lexer, false);
+    if (lexer->lookahead == '#') {
+        lexer->advance(lexer, false);
+    }
+    lexer->mark_end(lexer);
+    lexer->result_symbol = HASH_OPERATOR;
+    return true;
+}
+
 static bool is_continued_comment_line(TSLexer *lexer) {
     if (lexer->get_column(lexer) != 0) {
         return false;
@@ -1297,6 +1314,10 @@ bool tree_sitter_containerfile_external_scanner_scan(void *payload, TSLexer *lex
     // error recovery (ERROR_SENTINEL valid): zero-width tokens there can
     // prevent the parser from making progress.
     if (scan_keyword_terminator(lexer, valid_symbols)) {
+        return true;
+    }
+
+    if (scan_hash_operator(lexer, valid_symbols)) {
         return true;
     }
 
