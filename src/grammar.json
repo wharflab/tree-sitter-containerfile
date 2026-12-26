@@ -1906,7 +1906,7 @@
                   "type": "IMMEDIATE_TOKEN",
                   "content": {
                     "type": "PATTERN",
-                    "value": "\\s+"
+                    "value": "[ \\t]+"
                   }
                 },
                 {
@@ -2128,7 +2128,7 @@
                   "type": "IMMEDIATE_TOKEN",
                   "content": {
                     "type": "PATTERN",
-                    "value": "\\s+"
+                    "value": "[ \\t]+"
                   }
                 },
                 {

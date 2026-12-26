@@ -552,7 +552,7 @@ export default grammar({
         field('name', $._env_key),
         choice(
           seq(
-            token.immediate(/\s+/),
+            token.immediate(/[ \t]+/),
             field('value',
               choice(
                 $.double_quoted_string,
@@ -596,7 +596,7 @@ export default grammar({
         // line as the value, so quotes remain literal value text.
         choice(
           seq(
-            token.immediate(/\s+/),
+            token.immediate(/[ \t]+/),
             field('value', alias($._spaced_label_value, $.unquoted_string)),
           ),
           field('value', alias($._continued_spaced_label_value, $.unquoted_string)),
