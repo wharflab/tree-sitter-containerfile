@@ -136,6 +136,15 @@ Spaced `ENV` values can span line continuations. Consumers that inspect
 to expansion nodes, because the internal `_spaced_env_value` rule aliases those
 values to `unquoted_string`.
 
+## Incomplete Files
+
+Editors parse files that are being typed. The grammar accepts a mistake that
+Docker rejects, so that it does not turn the rest of the file into errors.
+Consumers that validate files should look for it:
+
+- A `heredoc_block` without `heredoc_end` lacks its delimiter. It ends before
+  the next line that starts with an instruction in upper case.
+
 ## Credits
 
 This grammar started from

@@ -132,8 +132,9 @@ export default grammar({
     $._healthcheck_start,
     $._shell_text,
     $.heredoc_marker,
-    $._heredoc_line,
+    $._heredoc_text,
     $.heredoc_end,
+    $._heredoc_missing_end,
     $._heredoc_nl,
     $._literal_dollar,
     $._keyword_terminator,
@@ -422,11 +423,12 @@ export default grammar({
         // named node so language injection can target exactly the redirected
         // content, excluding the heredoc_end delimiter line.
         optional($.heredoc_content),
-        $.heredoc_end,
+        // An unfinished heredoc ends before the next instruction.
+        choice($.heredoc_end, $._heredoc_missing_end),
       ),
 
     heredoc_content: ($) =>
-      repeat1(seq($._heredoc_line, '\n')),
+      $._heredoc_text,
 
     path: ($) =>
       seq(

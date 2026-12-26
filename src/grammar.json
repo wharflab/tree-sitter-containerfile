@@ -1421,26 +1421,23 @@
           ]
         },
         {
-          "type": "SYMBOL",
-          "name": "heredoc_end"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "heredoc_end"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "_heredoc_missing_end"
+            }
+          ]
         }
       ]
     },
     "heredoc_content": {
-      "type": "REPEAT1",
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "SYMBOL",
-            "name": "_heredoc_line"
-          },
-          {
-            "type": "STRING",
-            "value": "\n"
-          }
-        ]
-      }
+      "type": "SYMBOL",
+      "name": "_heredoc_text"
     },
     "path": {
       "type": "SEQ",
@@ -3291,11 +3288,15 @@
     },
     {
       "type": "SYMBOL",
-      "name": "_heredoc_line"
+      "name": "_heredoc_text"
     },
     {
       "type": "SYMBOL",
       "name": "heredoc_end"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_heredoc_missing_end"
     },
     {
       "type": "SYMBOL",

@@ -8,7 +8,7 @@
 enum {
     MAX_HEREDOCS = 10,
     DEL_SPACE = 512,
-    SERIALIZED_HEADER_SIZE = 9,
+    SERIALIZED_HEADER_SIZE = 11,
     KEYWORD_CAPACITY = 13,
     MAX_INDENT = 255,
     DIRECTIVE_KEY_CAPACITY = 16,
@@ -21,6 +21,12 @@ enum {
 typedef struct {
     bool in_heredoc;
     bool stripping_heredoc;
+    // Whether a delimiter is missing, so that the heredocs end before the next
+    // instruction.
+    bool heredoc_unfinished;
+    // Whether a heredoc ended before an instruction without its delimiter. The
+    // next token is then an empty line ending.
+    bool newline_missing;
     bool directive_allowed;
     bool escape_seen;
     // Whether the last line ended with a line continuation, maybe followed by
@@ -50,8 +56,9 @@ enum TokenType {
     HEALTHCHECK_START,
     SHELL_TEXT,
     HEREDOC_MARKER,
-    HEREDOC_LINE,
+    HEREDOC_TEXT,
     HEREDOC_END,
+    HEREDOC_MISSING_END,
     HEREDOC_NL,
     LITERAL_DOLLAR,
     KEYWORD_TERMINATOR,
@@ -102,6 +109,7 @@ static void clear_heredocs(scanner_state *state) {
     state->heredoc_count = 0;
     state->in_heredoc = false;
     state->stripping_heredoc = false;
+    state->heredoc_unfinished = false;
 }
 
 void tree_sitter_containerfile_external_scanner_destroy(void *payload) {
@@ -121,6 +129,8 @@ unsigned tree_sitter_containerfile_external_scanner_serialize(void *payload,
     unsigned pos = 0;
     buffer[pos++] = serialize_bool(state->in_heredoc);
     buffer[pos++] = serialize_bool(state->stripping_heredoc);
+    buffer[pos++] = serialize_bool(state->heredoc_unfinished);
+    buffer[pos++] = serialize_bool(state->newline_missing);
     buffer[pos++] = serialize_bool(state->directive_allowed);
     buffer[pos++] = serialize_bool(state->escape_seen);
     buffer[pos++] = serialize_bool(state->continued);
@@ -156,6 +166,7 @@ void tree_sitter_containerfile_external_scanner_deserialize(void *payload,
     scanner_state *state = payload;
     clear_heredocs(state);
 
+    state->newline_missing = false;
     state->directive_allowed = true;
     state->escape_seen = false;
     state->continued = false;
@@ -171,6 +182,8 @@ void tree_sitter_containerfile_external_scanner_deserialize(void *payload,
     unsigned pos = 0;
     state->in_heredoc = deserialize_bool(buffer[pos++]);
     state->stripping_heredoc = deserialize_bool(buffer[pos++]);
+    state->heredoc_unfinished = deserialize_bool(buffer[pos++]);
+    state->newline_missing = deserialize_bool(buffer[pos++]);
 
     state->directive_allowed = deserialize_bool(buffer[pos++]);
     state->escape_seen = deserialize_bool(buffer[pos++]);
@@ -245,12 +258,6 @@ static void skip_inline_whitespace(TSLexer *lexer) {
     }
 }
 
-static void skip_leading_tabs(TSLexer *lexer) {
-    while (lexer->lookahead == '\t') {
-        lexer->advance(lexer, true);
-    }
-}
-
 static void push_heredoc(scanner_state *state, char *delimiter) {
     if (state->heredoc_count == 0) {
         state->heredoc_count = 1;
@@ -281,6 +288,7 @@ static void pop_heredoc(scanner_state *state) {
     } else {
         state->in_heredoc = false;
         state->stripping_heredoc = false;
+        state->heredoc_unfinished = false;
     }
 }
 
@@ -334,6 +342,60 @@ static void consume_to_line_end(TSLexer *lexer) {
     }
 }
 
+// Tell whether the line is the delimiter of the given heredoc. The first
+// character of the heredoc tells whether it strips the leading tabs.
+static bool is_delimiter_line(const char *heredoc, TSLexer *lexer) {
+    while (heredoc[0] == '-' && lexer->lookahead == '\t') {
+        lexer->advance(lexer, false);
+    }
+    for (heredoc++; *heredoc; heredoc++) {
+        if (serialize_char(lexer->lookahead) != *heredoc ||
+            is_line_end(lexer)) {
+            return false;
+        }
+        lexer->advance(lexer, false);
+    }
+    return is_line_end(lexer);
+}
+
+static bool has_all_delimiters(scanner_state *state, TSLexer *lexer) {
+    unsigned found = 0;
+    while (found < state->heredoc_count) {
+        if (is_delimiter_line(state->heredocs[found], lexer)) {
+            found++;
+        }
+        consume_to_line_end(lexer);
+        if (!consume_line_end(lexer)) {
+            break;
+        }
+    }
+    return found == state->heredoc_count;
+}
+
+// Instruction keywords, in upper case. CROSS stands for the CROSS_BUILD ones.
+static const char *const KEYWORDS[] = {
+    "FROM",       "RUN",         "CMD",        "LABEL",      "EXPOSE",
+    "ENV",        "ADD",         "COPY",       "ENTRYPOINT", "VOLUME",
+    "USER",       "WORKDIR",     "ARG",        "ONBUILD",    "STOPSIGNAL",
+    "HEALTHCHECK", "SHELL",      "MAINTAINER", "CROSS",
+};
+
+// Tell whether the text starts with an instruction keyword in upper case,
+// followed by a blank.
+static bool starts_with_keyword(const char *text) {
+    for (unsigned i = 0; i < sizeof(KEYWORDS) / sizeof(KEYWORDS[0]); i++) {
+        const char *keyword = KEYWORDS[i];
+        unsigned len = 0;
+        while (keyword[len] && text[len] == keyword[len]) {
+            len++;
+        }
+        if (!keyword[len] && is_directive_space(text[len])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool scan_newline(scanner_state *state, TSLexer *lexer, int symbol) {
     if (!consume_line_end(lexer)) {
         return false;
@@ -345,6 +407,7 @@ static bool scan_newline(scanner_state *state, TSLexer *lexer, int symbol) {
     if (symbol == HEREDOC_NL) {
         state->in_heredoc = true;
         lexer->mark_end(lexer);
+        state->heredoc_unfinished = !has_all_delimiters(state, lexer);
     } else {
         start_line(state, lexer);
         // An instruction that does not accept heredocs ignores their markers.
@@ -585,6 +648,60 @@ static bool scan_comment(scanner_state *state, TSLexer *lexer) {
     return true;
 }
 
+// Read the delimiter of a heredoc marker, and mark the end of the marker.
+// Return the length of the delimiter with its first position, or 0 if it does
+// not fit in the buffer.
+static unsigned scan_delimiter(TSLexer *lexer, int32_t quote,
+                               char *delimiter) {
+    // We start recording the actual string at position 1 since we store whether
+    // it's a stripping heredoc in the first position (with either a dash or a
+    // space).
+    unsigned del_idx = 1;
+
+    // The length of the first word. A marker without its closing quote ends
+    // there, so that the heredoc does not change while the quote is typed.
+    unsigned word_len = 0;
+
+    while (!is_line_end(lexer) &&
+           (quote ? lexer->lookahead != quote : !iswspace(lexer->lookahead))) {
+        if (word_len == 0 && iswspace(lexer->lookahead)) {
+            word_len = del_idx;
+            lexer->mark_end(lexer);
+        }
+        if (lexer->lookahead == '\\') {
+            lexer->advance(lexer, false);
+
+            if (is_line_end(lexer)) {
+                return 0;
+            }
+        }
+
+        if (del_idx > 0) {
+            delimiter[del_idx++] = serialize_char(lexer->lookahead);
+        }
+        lexer->advance(lexer, false);
+
+        // If we run out of space, stop recording the delimiter but keep
+        // advancing the lexer so the failed external token leaves the parser
+        // at a consistent error point. Reserve two bytes: one for the strip
+        // indicator and one for the terminating null byte.
+        if (del_idx >= DEL_SPACE - 2) {
+            del_idx = 0;
+        }
+    }
+
+    if (quote && lexer->lookahead != quote && word_len > 0) {
+        del_idx = word_len;
+    } else {
+        if (quote && lexer->lookahead == quote) {
+            lexer->advance(lexer, false);
+        }
+        lexer->mark_end(lexer);
+    }
+
+    return del_idx;
+}
+
 // Scan the rest of a heredoc marker, after its two angle brackets.
 static bool scan_marker_end(scanner_state *state, TSLexer *lexer) {
     close_directive_prologue(state);
@@ -607,44 +724,8 @@ static bool scan_marker_end(scanner_state *state, TSLexer *lexer) {
     // by tree-sitter since our state has to fit in
     // TREE_SITTER_SERIALIZATION_BUFFER_SIZE.
     char delimiter[DEL_SPACE];
-
-    // We start recording the actual string at position 1 since we store whether
-    // it's a stripping heredoc in the first position (with either a dash or a
-    // space).
-    unsigned del_idx = 1;
-
-    while (lexer->lookahead != '\0' &&
-           (quote ? lexer->lookahead != quote : !iswspace(lexer->lookahead))) {
-        if (lexer->lookahead == '\\') {
-            lexer->advance(lexer, false);
-
-            if (lexer->lookahead == '\0') {
-                return false;
-            }
-        }
-
-        if (del_idx > 0) {
-            delimiter[del_idx++] = serialize_char(lexer->lookahead);
-        }
-        lexer->advance(lexer, false);
-
-        // If we run out of space, stop recording the delimiter but keep
-        // advancing the lexer so the failed external token leaves the parser
-        // at a consistent error point. Reserve two bytes: one for the strip
-        // indicator and one for the terminating null byte.
-        if (del_idx >= DEL_SPACE - 2) {
-            del_idx = 0;
-        }
-    }
-
-    if (quote) {
-        if (lexer->lookahead != quote) {
-            return false;
-        }
-        lexer->advance(lexer, false);
-    }
-
-    if (del_idx <= 1) {
+    unsigned del_len = scan_delimiter(lexer, quote, delimiter);
+    if (del_len <= 1) {
         return false;
     }
 
@@ -652,19 +733,18 @@ static bool scan_marker_end(scanner_state *state, TSLexer *lexer) {
     if (stripping) {
         delimiter[0] = '-';
     }
-    delimiter[del_idx] = '\0';
+    delimiter[del_len] = '\0';
 
     // We copy the delimiter string to the heap here since we can't store our
     // stack-allocated string in our state (which is stored on the heap).
-    char *del_copy = malloc(del_idx + 1);
+    char *del_copy = malloc(del_len + 1);
     if (!del_copy) {
         return false;
     }
-    memcpy(del_copy, delimiter, del_idx + 1);
+    memcpy(del_copy, delimiter, del_len + 1);
 
     push_heredoc(state, del_copy);
 
-    lexer->mark_end(lexer);
     lexer->result_symbol = HEREDOC_MARKER;
     return true;
 }
@@ -902,60 +982,64 @@ static bool scan_keyword_terminator(TSLexer *lexer,
     return true;
 }
 
-static bool scan_content(scanner_state *state, TSLexer *lexer,
-                         const bool *valid_symbols) {
+// Scan the content of the current heredoc, or its end. The lexer is at the
+// start of a line.
+static bool scan_heredoc(scanner_state *state, TSLexer *lexer) {
     if (state->heredoc_count == 0) {
         state->in_heredoc = false;
         return false;
     }
 
-    state->in_heredoc = true;
-
-    if (state->stripping_heredoc) {
-        skip_leading_tabs(lexer);
-    }
-
-    if (valid_symbols[HEREDOC_END]) {
-        unsigned delim_idx = 1;
-        // Look for the current heredoc delimiter.
-        while (state->heredocs[0][delim_idx] != '\0' &&
-               lexer->lookahead != '\0' &&
-               lexer->lookahead == state->heredocs[0][delim_idx]) {
-            lexer->advance(lexer, false);
-            delim_idx++;
-        }
-
-        // Check if the entire delimiter matched as a complete line.
-        if (state->heredocs[0][delim_idx] == '\0' && is_line_end(lexer)) {
-            lexer->result_symbol = HEREDOC_END;
-            pop_heredoc(state);
-            return true;
-        }
-    }
-
-    if (!valid_symbols[HEREDOC_LINE]) {
-        return false;
-    }
-
-    lexer->result_symbol = HEREDOC_LINE;
-
+    bool has_text = false;
+    bool before_instruction = false;
+    lexer->result_symbol = HEREDOC_TEXT;
     for (;;) {
-        switch (lexer->lookahead) {
-        case '\0':
-            if (lexer->eof(lexer)) {
-                state->in_heredoc = false;
-                return true;
+        lexer->mark_end(lexer);
+        if (lexer->eof(lexer)) {
+            break;
+        }
+
+        bool stripped = false;
+        while (state->stripping_heredoc && lexer->lookahead == '\t') {
+            lexer->advance(lexer, !has_text);
+            stripped = true;
+        }
+        // A delimiter always fits in the buffer. A longer line is not one.
+        char line[DEL_SPACE];
+        unsigned len = 0;
+        while (!is_line_end(lexer)) {
+            if (len < DEL_SPACE - 1) {
+                line[len++] = serialize_char(lexer->lookahead);
             }
             lexer->advance(lexer, false);
-            break;
-
-        case '\n':
-            return true;
-
-        default:
-            lexer->advance(lexer, false);
         }
+        line[len] = '\0';
+
+        if (strcmp(line, state->heredocs[0] + 1) == 0) {
+            if (!has_text) {
+                lexer->mark_end(lexer);
+                lexer->result_symbol = HEREDOC_END;
+                pop_heredoc(state);
+            }
+            return true;
+        }
+        if (state->heredoc_unfinished && !stripped &&
+            starts_with_keyword(line)) {
+            before_instruction = true;
+            break;
+        }
+        consume_line_end(lexer);
+        has_text = true;
     }
+
+    if (!has_text) {
+        clear_heredocs(state);
+        // The content took the line ending before the next instruction.
+        state->newline_missing = before_instruction;
+        state->indent = 0;
+        lexer->result_symbol = HEREDOC_MISSING_END;
+    }
+    return true;
 }
 
 static bool scan_comment_newline(scanner_state *state, TSLexer *lexer,
@@ -1058,8 +1142,15 @@ bool tree_sitter_containerfile_external_scanner_scan(void *payload, TSLexer *lex
     scanner_state *state = payload;
 
     if (state->in_heredoc &&
-        (valid_symbols[HEREDOC_LINE] || valid_symbols[HEREDOC_END])) {
-        return scan_content(state, lexer, valid_symbols);
+        (valid_symbols[HEREDOC_TEXT] || valid_symbols[HEREDOC_END])) {
+        return scan_heredoc(state, lexer);
+    }
+
+    if (state->newline_missing && valid_symbols[NEWLINE]) {
+        state->newline_missing = false;
+        lexer->mark_end(lexer);
+        lexer->result_symbol = NEWLINE;
+        return true;
     }
 
     if (scan_comment_newline(state, lexer, valid_symbols)) {
