@@ -427,3 +427,97 @@ CMD x
       (json_string)))
   (cmd_instruction
     (shell_command)))
+
+==================
+Instruction after an unfinished command
+==================
+
+RUN echo \
+
+COPY a b
+RUN echo \
+COPY a b
+
+---
+
+(source_file
+  (run_instruction
+    (shell_command))
+  (line_continuation)
+  (copy_instruction
+    (path)
+    (path))
+  (run_instruction
+    (shell_command))
+  (line_continuation)
+  (copy_instruction
+    (path)
+    (path)))
+
+==================
+Missing line continuations
+==================
+
+RUN
+  set -e; \
+  echo a
+  # comment
+  echo b \
+  && echo c
+&& echo d
+ENV A=1
+    B=2
+RUN x
+  RUN y
+
+  from a
+
+---
+
+(source_file
+  (run_instruction
+    (missing_line_continuation)
+    (shell_command
+      (line_continuation)
+      (missing_line_continuation)
+      (comment)
+      (line_continuation)
+      (missing_line_continuation)))
+  (env_instruction
+    (env_pair
+      (unquoted_string)
+      (unquoted_string))
+    (missing_line_continuation)
+    (env_pair
+      (unquoted_string)
+      (unquoted_string)))
+  (run_instruction
+    (shell_command))
+  (run_instruction
+    (shell_command))
+  (from_instruction
+    (image_spec
+      (image_name))))
+
+==================
+Unfinished instructions keep their error
+==================
+
+COPY --from=a
+COPY b c
+VOLUME
+CO
+CMD x
+
+---
+
+(source_file
+  (ERROR
+    (param))
+  (copy_instruction
+    (path)
+    (path))
+  (ERROR)
+  (ERROR)
+  (cmd_instruction
+    (shell_command)))

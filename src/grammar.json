@@ -3236,6 +3236,10 @@
     },
     {
       "type": "SYMBOL",
+      "name": "missing_line_continuation"
+    },
+    {
+      "type": "SYMBOL",
       "name": "comment"
     },
     {
@@ -3261,6 +3265,10 @@
     {
       "type": "SYMBOL",
       "name": "required_line_continuation"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "missing_line_continuation"
     },
     {
       "type": "SYMBOL",
@@ -3312,7 +3320,11 @@
     },
     {
       "type": "SYMBOL",
-      "name": "error_sentinel"
+      "name": "skipped_character"
+    },
+    {
+      "type": "SYMBOL",
+      "name": "_error_sentinel"
     }
   ],
   "inline": [],

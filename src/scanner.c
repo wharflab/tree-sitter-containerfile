@@ -8,7 +8,7 @@
 enum {
     MAX_HEREDOCS = 10,
     DEL_SPACE = 512,
-    SERIALIZED_HEADER_SIZE = 11,
+    SERIALIZED_HEADER_SIZE = 12,
     KEYWORD_CAPACITY = 13,
     MAX_INDENT = 255,
     DIRECTIVE_KEY_CAPACITY = 16,
@@ -34,6 +34,8 @@ typedef struct {
     bool continued;
     // Whether the last token is a comment that has its own line.
     bool after_comment;
+    // Whether the parser skipped a line ending to recover from an error.
+    bool skipping;
     // The number of blanks at the start of the line. It tells whether a
     // character is the first of its line, even after tokens that the scanner
     // does not see.
@@ -50,6 +52,7 @@ enum TokenType {
     COMMENT_NEWLINE,
     LINE_CONTINUATION,
     REQUIRED_LINE_CONTINUATION,
+    MISSING_LINE_CONTINUATION,
     NEWLINE,
     SHELL_START,
     RUN_START,
@@ -62,6 +65,7 @@ enum TokenType {
     HEREDOC_NL,
     LITERAL_DOLLAR,
     KEYWORD_TERMINATOR,
+    SKIPPED_CHARACTER,
     ERROR_SENTINEL,
 };
 
@@ -135,6 +139,7 @@ unsigned tree_sitter_containerfile_external_scanner_serialize(void *payload,
     buffer[pos++] = serialize_bool(state->escape_seen);
     buffer[pos++] = serialize_bool(state->continued);
     buffer[pos++] = serialize_bool(state->after_comment);
+    buffer[pos++] = serialize_bool(state->skipping);
     buffer[pos++] = serialize_char((int32_t)state->indent);
     buffer[pos++] = serialize_char(state->quote);
     buffer[pos++] = serialize_char(state->escape_char);
@@ -171,6 +176,7 @@ void tree_sitter_containerfile_external_scanner_deserialize(void *payload,
     state->escape_seen = false;
     state->continued = false;
     state->after_comment = false;
+    state->skipping = false;
     state->indent = 0;
     state->quote = 0;
     state->escape_char = '\\';
@@ -189,6 +195,7 @@ void tree_sitter_containerfile_external_scanner_deserialize(void *payload,
     state->escape_seen = deserialize_bool(buffer[pos++]);
     state->continued = deserialize_bool(buffer[pos++]);
     state->after_comment = deserialize_bool(buffer[pos++]);
+    state->skipping = deserialize_bool(buffer[pos++]);
     state->indent = (unsigned)deserialize_char(buffer[pos++]);
     state->quote = deserialize_char(buffer[pos++]);
     state->escape_char = deserialize_char(buffer[pos++]);
@@ -396,7 +403,55 @@ static bool starts_with_keyword(const char *text) {
     return false;
 }
 
-static bool scan_newline(scanner_state *state, TSLexer *lexer, int symbol) {
+// Scan an instruction keyword that ends with a blank. In any case, also accept
+// lower case letters, and a keyword at the end of its line.
+static bool scan_keyword(TSLexer *lexer, bool any_case) {
+    char word[KEYWORD_CAPACITY + 1];
+    unsigned len = 0;
+    while (len < KEYWORD_CAPACITY - 1 && is_ascii_alpha(lexer->lookahead) &&
+           (any_case || lexer->lookahead <= 'Z')) {
+        word[len] = serialize_char(lexer->lookahead);
+        if (any_case && word[len] >= 'a') {
+            word[len] = (char)(word[len] - 'a' + 'A');
+        }
+        len++;
+        lexer->advance(lexer, false);
+    }
+    bool ends = is_inline_space(lexer->lookahead) ||
+                (any_case && (is_line_end(lexer) || lexer->lookahead == '_' ||
+                              lexer->lookahead == '\\' ||
+                              lexer->lookahead == '`'));
+    word[len] = ' ';
+    word[len + 1] = '\0';
+    return ends && starts_with_keyword(word);
+}
+
+// Tell whether the next line goes on with the instruction of the previous line,
+// although that one does not end with a line continuation. A line can only
+// start with an instruction, so this never happens in a valid file. Only
+// accept the lines that look like the rest of an instruction: they are
+// indented, or start with an operator of the shell.
+static bool is_continuation_missing(scanner_state *state, TSLexer *lexer) {
+    unsigned indent = state->indent;
+    while (lexer->lookahead == '#') {
+        consume_to_line_end(lexer);
+        consume_line_end(lexer);
+        for (indent = 0; is_inline_space(lexer->lookahead); indent++) {
+            lexer->advance(lexer, false);
+        }
+    }
+    if (is_line_end(lexer)) {
+        return false;
+    }
+    if (!is_ascii_alpha(lexer->lookahead)) {
+        return indent > 0 || lexer->lookahead == '&' ||
+               lexer->lookahead == '|' || lexer->lookahead == ';';
+    }
+    return indent > 0 && !scan_keyword(lexer, true);
+}
+
+static bool scan_newline(scanner_state *state, TSLexer *lexer, int symbol,
+                         bool may_continue) {
     if (!consume_line_end(lexer)) {
         return false;
     }
@@ -410,6 +465,11 @@ static bool scan_newline(scanner_state *state, TSLexer *lexer, int symbol) {
         state->heredoc_unfinished = !has_all_delimiters(state, lexer);
     } else {
         start_line(state, lexer);
+        if (may_continue && is_continuation_missing(state, lexer)) {
+            state->continued = true;
+            lexer->result_symbol = MISSING_LINE_CONTINUATION;
+            return true;
+        }
         // An instruction that does not accept heredocs ignores their markers.
         clear_heredocs(state);
     }
@@ -1056,6 +1116,64 @@ static bool scan_comment_newline(scanner_state *state, TSLexer *lexer,
     return true;
 }
 
+// During error recovery, the parser can end the unfinished instruction at the
+// line ending, or skip that line ending. When it skips it, it could take the
+// next instructions as arguments, or drop them. Make that expensive, with a
+// visible token per character, so that the parser prefers to end the
+// instruction. Stop at the end of the line, so that a parser with no other
+// choice only loses that line. Else, the line starts with an unknown keyword:
+// skip it as a whole.
+static bool must_skip(scanner_state *state, TSLexer *lexer) {
+    return !state->continued &&
+           (state->skipping || (is_ascii_alpha(lexer->lookahead) &&
+                                is_first_of_line(state, lexer)));
+}
+
+static bool scan_skipped(scanner_state *state, TSLexer *lexer,
+                         const bool *valid_symbols) {
+    if (lexer->eof(lexer)) {
+        return false;
+    }
+    if (!state->skipping) {
+        consume_to_line_end(lexer);
+        lexer->result_symbol = ERROR_SENTINEL;
+    } else if (valid_symbols[NEWLINE] && is_line_end(lexer)) {
+        state->skipping = false;
+        return scan_newline(state, lexer, NEWLINE, false);
+    } else {
+        lexer->advance(lexer, false);
+        lexer->result_symbol = SKIPPED_CHARACTER;
+    }
+    lexer->mark_end(lexer);
+    return true;
+}
+
+// An instruction in upper case at the start of a line is a new instruction,
+// even after a line continuation. Docker reads it as part of the previous
+// instruction, but it is only there while the end of that instruction is being
+// typed. In an open quote, it is more likely text. HEALTHCHECK can come before
+// a CMD.
+static bool may_start_instruction(scanner_state *state, TSLexer *lexer,
+                                  const bool *valid_symbols) {
+    return state->continued && !state->quote && state->indent == 0 &&
+           valid_symbols[NEWLINE] && !valid_symbols[ERROR_SENTINEL] &&
+           !valid_symbols[HEALTHCHECK_START] && lexer->lookahead >= 'A' &&
+           lexer->lookahead <= 'Z' && lexer->get_column(lexer) == 0;
+}
+
+static bool scan_instruction_start(scanner_state *state, TSLexer *lexer,
+                                   const bool *valid_symbols) {
+    lexer->mark_end(lexer);
+    if (scan_keyword(lexer, false)) {
+        state->continued = false;
+        clear_heredocs(state);
+        lexer->result_symbol = NEWLINE;
+        return true;
+    }
+    return valid_symbols[SHELL_TEXT] &&
+           scan_shell_text(state, lexer, SHELL_TEXT, true);
+}
+
 // Return the symbol of the shell text that the parser accepts, or 0.
 static int find_shell_symbol(const bool *valid_symbols) {
     if (!valid_symbols[ERROR_SENTINEL]) {
@@ -1109,11 +1227,15 @@ static bool scan_line_ending(scanner_state *state, TSLexer *lexer,
     // necessary to avoid a conflict in the grammar since a normal line break
     // could either be the start of a heredoc or the end of an instruction.
     if (valid_symbols[HEREDOC_NL] && state->heredoc_count > 0) {
-        return scan_newline(state, lexer, HEREDOC_NL);
+        return scan_newline(state, lexer, HEREDOC_NL, false);
     }
 
-    if (valid_symbols[NEWLINE] && scan_newline(state, lexer, NEWLINE)) {
-        return true;
+    // A line continuation can be missing before the instruction is complete.
+    if ((valid_symbols[NEWLINE] || valid_symbols[MISSING_LINE_CONTINUATION]) &&
+        scan_newline(state, lexer, NEWLINE, !valid_symbols[ERROR_SENTINEL])) {
+        state->skipping = valid_symbols[ERROR_SENTINEL];
+        return valid_symbols[NEWLINE] ||
+               lexer->result_symbol == MISSING_LINE_CONTINUATION;
     }
 
     return valid_symbols[ERROR_SENTINEL] && scan_marker(state, lexer);
@@ -1157,6 +1279,12 @@ bool tree_sitter_containerfile_external_scanner_scan(void *payload, TSLexer *lex
         return true;
     }
 
+    if (!valid_symbols[ERROR_SENTINEL]) {
+        state->skipping = false;
+    } else if (must_skip(state, lexer)) {
+        return scan_skipped(state, lexer, valid_symbols);
+    }
+
     // A zero-width word boundary right after an instruction keyword: only
     // whitespace, a line end, or EOF may follow, so glued forms (FROMalpine)
     // fail to parse. Checked before scan_escape, since skipping the inline
@@ -1170,6 +1298,10 @@ bool tree_sitter_containerfile_external_scanner_scan(void *payload, TSLexer *lex
     // prevent the parser from making progress.
     if (scan_keyword_terminator(lexer, valid_symbols)) {
         return true;
+    }
+
+    if (may_start_instruction(state, lexer, valid_symbols)) {
+        return scan_instruction_start(state, lexer, valid_symbols);
     }
 
     int shell_symbol = find_shell_symbol(valid_symbols);

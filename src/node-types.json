@@ -1140,6 +1140,11 @@
     "extra": true
   },
   {
+    "type": "missing_line_continuation",
+    "named": true,
+    "extra": true
+  },
+  {
     "type": "mount",
     "named": false
   },

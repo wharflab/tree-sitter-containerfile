@@ -138,12 +138,18 @@ values to `unquoted_string`.
 
 ## Incomplete Files
 
-Editors parse files that are being typed. The grammar accepts a mistake that
-Docker rejects, so that it does not turn the rest of the file into errors.
-Consumers that validate files should look for it:
+Editors parse files that are being typed. The grammar accepts two mistakes
+that Docker rejects, so that they do not turn the rest of an instruction or of
+the file into errors. Consumers that validate files should look for them:
 
+- A `missing_line_continuation` node covers the end of a line that lacks its
+  line continuation, when the next line clearly goes on with the instruction.
 - A `heredoc_block` without `heredoc_end` lacks its delimiter. It ends before
   the next line that starts with an instruction in upper case.
+
+The grammar also reads an instruction in upper case at the start of a line as a
+new instruction, even after a line continuation, unless a quote is open. Docker
+reads that line as part of the previous instruction.
 
 ## Credits
 

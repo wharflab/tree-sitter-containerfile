@@ -120,12 +120,23 @@ const adjacentValue = ($, leadingQuoted) =>
 export default grammar({
   name: 'containerfile',
 
-  extras: ($) => [/[ \t\r\f]+/, $.line_continuation, $.comment, $._comment_newline],
+  extras: ($) => [
+    /[ \t\r\f]+/,
+    $.line_continuation,
+    // The end of a line that lacks its line continuation, while the next line
+    // clearly goes on with the same instruction. This is an error for Docker,
+    // but it happens each time a line is typed inside an instruction. Without
+    // this node, the rest of the instruction would be an error.
+    $.missing_line_continuation,
+    $.comment,
+    $._comment_newline,
+  ],
   externals: ($) => [
     $.comment,
     $._comment_newline,
     $.line_continuation,
     $.required_line_continuation,
+    $.missing_line_continuation,
     $._newline,
     $._shell_start,
     $._run_start,
@@ -138,7 +149,9 @@ export default grammar({
     $._heredoc_nl,
     $._literal_dollar,
     $._keyword_terminator,
-    $.error_sentinel,
+    // These two are never valid. The scanner uses them during error recovery.
+    $.skipped_character,
+    $._error_sentinel,
   ],
 
   rules: {

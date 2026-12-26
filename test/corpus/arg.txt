@@ -93,7 +93,8 @@ foo
 ---
 
 (source_file
-	(ERROR))
+	(ERROR)
+  (ERROR))
 
 ==================
 Adjacent quoted and unquoted default segments concatenate
